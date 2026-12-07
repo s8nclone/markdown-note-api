@@ -97,6 +97,61 @@ public sealed class NotesController(INoteService noteService) : ControllerBase
         return Ok(updated);
     }
 
+    [HttpPost("preview")]
+    [ProducesResponseType(typeof(PreviewMarkdownResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    public ActionResult<PreviewMarkdownResponse> Preview([FromBody] PreviewMarkdownRequest request)
+    {
+        var response = noteService.RenderPreview(request.RawMarkdown);
+        return Ok(response);
+    }
+
+    [HttpGet("{id:guid}/export")]
+    [ProducesResponseType(typeof(FileContentResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> Export(
+        Guid id,
+        [FromQuery] string? format,
+        CancellationToken cancellationToken)
+    {
+        var userId = GetCurrentUserId();
+        if (userId is null)
+        {
+            return UnauthorizedProblem();
+        }
+
+        var normalizedFormat = string.IsNullOrWhiteSpace(format)
+            ? "md"
+            : format.Trim().ToLowerInvariant();
+
+        NoteExportFormat exportFormat;
+        switch (normalizedFormat)
+        {
+            case "md":
+                exportFormat = NoteExportFormat.Markdown;
+                break;
+            case "html":
+                exportFormat = NoteExportFormat.Html;
+                break;
+            default:
+                return Problem(
+                    statusCode: StatusCodes.Status400BadRequest,
+                    title: "Invalid export format",
+                    detail: "Supported export formats are 'md' and 'html'.");
+        }
+
+        var export = await noteService.ExportAsync(userId, id, exportFormat, cancellationToken);
+        if (export is null)
+        {
+            return NoteNotFoundProblem();
+        }
+
+        return File(export.Content, export.ContentType, export.FileName);
+    }
+
     [HttpDelete("{id:guid}")]
     [ProducesResponseType(StatusCodes.Status204NoContent)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]

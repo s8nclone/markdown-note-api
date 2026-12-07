@@ -25,6 +25,16 @@ public sealed class NotesApiTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task HealthEndpoint_ReturnsHealthyWithoutAuthentication()
+    {
+        var response = await _client.GetAsync("/health");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Equal("Healthy", body);
+    }
+
+    [Fact]
     public async Task NotesEndpoints_ReturnUnauthorizedWhenUnauthenticated()
     {
         var getResponse = await _client.GetAsync("/api/notes");
@@ -160,6 +170,79 @@ public sealed class NotesApiTests : IAsyncLifetime
         var verifyAsA = await _client.GetFromJsonAsync<NoteResponse>($"/api/notes/{noteA.Id}");
         Assert.NotNull(verifyAsA);
         Assert.Equal("Private Secret", verifyAsA.Title);
+    }
+
+    [Fact]
+    public async Task PreviewEndpoint_RequiresAuthAndReturnsSanitizedHtmlWithoutPersisting()
+    {
+        // Unauthenticated request returns 401
+        var unauthResponse = await _client.PostAsJsonAsync("/api/notes/preview", new PreviewMarkdownRequest
+        {
+            RawMarkdown = "# Unauth"
+        });
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthResponse.StatusCode);
+
+        // Authenticated preview renders sanitized HTML without writing to DB
+        var token = await RegisterAndGetAccessTokenAsync("previewer@example.com");
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        var previewResponse = await _client.PostAsJsonAsync("/api/notes/preview", new PreviewMarkdownRequest
+        {
+            RawMarkdown = "# Live Preview\n\n**Safe** <script>alert(1)</script>"
+        });
+        Assert.Equal(HttpStatusCode.OK, previewResponse.StatusCode);
+
+        var preview = await previewResponse.Content.ReadFromJsonAsync<PreviewMarkdownResponse>();
+        Assert.NotNull(preview);
+        Assert.Contains("<h1", preview.RenderedHtml);
+        Assert.Contains("<strong>Safe</strong>", preview.RenderedHtml);
+        Assert.DoesNotContain("<script", preview.RenderedHtml, StringComparison.OrdinalIgnoreCase);
+
+        // Confirm nothing was persisted
+        var list = await _client.GetFromJsonAsync<PagedResponse<NoteSummaryResponse>>("/api/notes");
+        Assert.NotNull(list);
+        Assert.Empty(list.Items);
+    }
+
+    [Fact]
+    public async Task ExportEndpoint_ExportsMarkdownAndHtmlWithSafeFilenameAndUserIsolation()
+    {
+        var tokenA = await RegisterAndGetAccessTokenAsync("exporter@example.com");
+        var tokenB = await RegisterAndGetAccessTokenAsync("otherexporter@example.com");
+
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", tokenA);
+        var note = await CreateNoteAsync("Q4 Report: <Draft> / Notes?", "# Heading\n\n**Bold** item");
+
+        // Export as Markdown
+        var mdResponse = await _client.GetAsync($"/api/notes/{note.Id}/export?format=md");
+        Assert.Equal(HttpStatusCode.OK, mdResponse.StatusCode);
+        Assert.Equal("text/markdown", mdResponse.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("attachment", mdResponse.Content.Headers.ContentDisposition?.DispositionType);
+        Assert.Equal("Q4-Report-Draft-Notes.md", mdResponse.Content.Headers.ContentDisposition?.FileNameStar
+            ?? mdResponse.Content.Headers.ContentDisposition?.FileName?.Trim('"'));
+        Assert.Equal("# Heading\n\n**Bold** item", await mdResponse.Content.ReadAsStringAsync());
+
+        // Export as HTML
+        var htmlResponse = await _client.GetAsync($"/api/notes/{note.Id}/export?format=html");
+        Assert.Equal(HttpStatusCode.OK, htmlResponse.StatusCode);
+        Assert.Equal("text/html", htmlResponse.Content.Headers.ContentType?.MediaType);
+        Assert.Equal("attachment", htmlResponse.Content.Headers.ContentDisposition?.DispositionType);
+        Assert.Equal("Q4-Report-Draft-Notes.html", htmlResponse.Content.Headers.ContentDisposition?.FileNameStar
+            ?? htmlResponse.Content.Headers.ContentDisposition?.FileName?.Trim('"'));
+
+        var htmlBody = await htmlResponse.Content.ReadAsStringAsync();
+        Assert.Contains("<!DOCTYPE html>", htmlBody);
+        Assert.Contains("<title>Q4 Report: &lt;Draft&gt; / Notes?</title>", htmlBody);
+        Assert.Contains("<strong>Bold</strong>", htmlBody);
+
+        // Unsupported format returns 400 Bad Request
+        var invalidFormatResponse = await _client.GetAsync($"/api/notes/{note.Id}/export?format=pdf");
+        Assert.Equal(HttpStatusCode.BadRequest, invalidFormatResponse.StatusCode);
+
+        // Cross-user export returns 404 Not Found
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", tokenB);
+        var otherUserExport = await _client.GetAsync($"/api/notes/{note.Id}/export?format=md");
+        Assert.Equal(HttpStatusCode.NotFound, otherUserExport.StatusCode);
     }
 
     private async Task<string> RegisterAndGetAccessTokenAsync(string email)

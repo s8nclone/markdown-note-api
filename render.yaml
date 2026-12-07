@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: markdown-notes-api
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      - key: Jwt__SigningKey
+        generateValue: true
+      - key: Jwt__Issuer
+        value: MarkdownNotes.Api
+      - key: Jwt__Audience
+        value: MarkdownNotes.Client
+      - key: Jwt__AccessTokenMinutes
+        value: "15"
+      - key: Jwt__RefreshTokenDays
+        value: "7"
+      # Free plan uses ephemeral storage. For persistent SQLite data on a paid plan,
+      # change Data Source to /var/data/markdown_notes.db and uncomment the disk block below.
+      - key: ConnectionStrings__DefaultConnection
+        value: Data Source=/tmp/markdown_notes.db
+      # Swagger UI is enabled in Production (set to "false" to disable)
+      - key: Swagger__Enabled
+        value: "true"
+    # disk:
+    #   name: markdown-notes-data
+    #   mountPath: /var/data
+    #   sizeGB: 1

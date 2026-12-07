@@ -1,3 +1,6 @@
+using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
 using MarkdownNotes.Api.Data;
 using MarkdownNotes.Api.Dtos.Common;
 using MarkdownNotes.Api.Dtos.Notes;
@@ -142,6 +145,87 @@ public sealed class NoteService(
         dbContext.Notes.Remove(note);
         await dbContext.SaveChangesAsync(cancellationToken);
         return true;
+    }
+
+    public PreviewMarkdownResponse RenderPreview(string rawMarkdown) =>
+        new(markdownRenderer.RenderToSafeHtml(rawMarkdown));
+
+    public async Task<NoteExportResult?> ExportAsync(
+        string userId,
+        Guid id,
+        NoteExportFormat format,
+        CancellationToken cancellationToken = default)
+    {
+        var note = await dbContext.Notes
+            .AsNoTracking()
+            .FirstOrDefaultAsync(n => n.Id == id && n.UserId == userId, cancellationToken);
+
+        if (note is null)
+        {
+            return null;
+        }
+
+        var safeBaseName = SanitizeFileName(note.Title);
+
+        return format switch
+        {
+            NoteExportFormat.Markdown => new NoteExportResult(
+                Encoding.UTF8.GetBytes(note.RawMarkdown),
+                "text/markdown; charset=utf-8",
+                $"{safeBaseName}.md"),
+            NoteExportFormat.Html => new NoteExportResult(
+                Encoding.UTF8.GetBytes(BuildHtmlDocument(note.Title, note.RenderedHtml)),
+                "text/html; charset=utf-8",
+                $"{safeBaseName}.html"),
+            _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Unsupported export format.")
+        };
+    }
+
+    internal static string SanitizeFileName(string title)
+    {
+        if (string.IsNullOrWhiteSpace(title))
+        {
+            return "note";
+        }
+
+        // Keep only safe ASCII filename characters; collapse spaces/dashes into single hyphens
+        var cleaned = Regex.Replace(title.Trim(), @"[^a-zA-Z0-9\s\-_]", string.Empty);
+        cleaned = Regex.Replace(cleaned, @"[\s\-]+", "-").Trim('-', '_');
+
+        if (string.IsNullOrWhiteSpace(cleaned))
+        {
+            return "note";
+        }
+
+        return cleaned.Length > 80 ? cleaned[..80].TrimEnd('-', '_') : cleaned;
+    }
+
+    private static string BuildHtmlDocument(string title, string sanitizedBodyHtml)
+    {
+        var encodedTitle = WebUtility.HtmlEncode(title);
+        return $$"""
+            <!DOCTYPE html>
+            <html lang="en">
+            <head>
+              <meta charset="utf-8" />
+              <meta name="viewport" content="width=device-width, initial-scale=1" />
+              <title>{{encodedTitle}}</title>
+              <style>
+                body { font-family: system-ui, -apple-system, sans-serif; line-height: 1.6; max-width: 760px; margin: 2rem auto; padding: 0 1rem; color: #1f2937; }
+                pre { background: #f3f4f6; padding: 1rem; overflow-x: auto; border-radius: 6px; }
+                code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+                table { border-collapse: collapse; width: 100%; }
+                th, td { border: 1px solid #d1d5db; padding: 0.5rem 0.75rem; text-align: left; }
+                blockquote { border-left: 4px solid #d1d5db; margin: 1rem 0; padding-left: 1rem; color: #4b5563; }
+              </style>
+            </head>
+            <body>
+              <main>
+            {{sanitizedBodyHtml}}
+              </main>
+            </body>
+            </html>
+            """;
     }
 
     private static NoteResponse MapToResponse(Note note) =>

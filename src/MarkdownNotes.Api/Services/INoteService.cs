@@ -14,4 +14,12 @@ public interface INoteService
     Task<NoteResponse?> UpdateAsync(string userId, Guid id, UpdateNoteRequest request, CancellationToken cancellationToken = default);
 
     Task<bool> DeleteAsync(string userId, Guid id, CancellationToken cancellationToken = default);
+
+    PreviewMarkdownResponse RenderPreview(string rawMarkdown);
+
+    Task<NoteExportResult?> ExportAsync(
+        string userId,
+        Guid id,
+        NoteExportFormat format,
+        CancellationToken cancellationToken = default);
 }
